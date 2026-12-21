@@ -19,11 +19,23 @@ pytestmark = pytest.mark.usefixtures("socket_enabled")
 
 @asynccontextmanager
 async def peer(handler):
-    async def connect(ws):
+    completed = asyncio.get_running_loop().create_future()
+
+    async def check(ws):
         assert ws.request.headers["Authorization"] == "Bearer test"
         config = json.loads(await ws.recv())
         assert "api_key" not in config
         await handler(ws, config)
+
+    async def connect(ws):
+        # websockets normally logs and swallows handler failures. Surface them
+        # even when the expected client result is a disconnect or an error.
+        try:
+            await check(ws)
+        except Exception as exc:
+            completed.set_result(exc)
+        else:
+            completed.set_result(None)
 
     async with asyncio.timeout(6), serve(connect, "127.0.0.1", 0) as server:
         url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
@@ -32,10 +44,12 @@ async def peer(handler):
             yield SimpleNamespace(runtime_data=client, entry_id="test", options={})
         finally:
             await client.close()
+        if failure := await completed:
+            raise failure
 
 
 @pytest.mark.parametrize("mode", ["endpoint", "eof", "error", "disconnect"])
-async def test_transcript(hass, mode):
+async def test_transcript(hass, mode, caplog):
     async def server(ws, config):
         assert config["language_hints"] == ["ko"]
         assert config["enable_endpoint_detection"]
@@ -84,6 +98,8 @@ async def test_transcript(hass, mode):
                     SimpleNamespace(language="ko"), audio()
                 )
             ]
+    if mode == "error":
+        assert "429" in caplog.text
     if mode in ("error", "disconnect"):
         assert results == [stt.SpeechResult(None, stt.SpeechResultState.ERROR)]
     else:
