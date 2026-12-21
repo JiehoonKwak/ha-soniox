@@ -49,10 +49,11 @@ class Client:
         self.voices: dict[str, str] = {}
 
     async def close(self):
-        async with asyncio.timeout(5):
-            await self._sdk.aclose()
+        with _map_errors():
+            async with asyncio.timeout(5):
+                await self._sdk.aclose()
 
-    async def validate(self):
+    async def load_models(self):
         with _map_errors():
             async with asyncio.timeout(10):
                 response = await self._sdk.stt_models.list()
@@ -62,9 +63,6 @@ class Client:
             if not self.stt_languages:
                 raise ServiceError(f"{STT_MODEL} unavailable")
 
-    async def load_models(self):
-        await self.validate()
-        with _map_errors():
             async with asyncio.timeout(10):
                 response = await self._sdk.tts_models.list()
             for model in response.models:
