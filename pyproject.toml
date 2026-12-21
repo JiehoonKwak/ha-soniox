@@ -1,0 +1,30 @@
+[project]
+name = "ha-soniox"
+version = "0.1.0"
+requires-python = ">=3.14.2,<3.15"
+dependencies = ["homeassistant==2026.12.2", "soniox==2.13.0"]
+
+[dependency-groups]
+dev = [
+    "ha-ffmpeg==3.2.2",
+    "habluetooth==7.2.1",
+    "mutagen==1.48.1",
+    "pytest-homeassistant==2026.12.2",
+    "ruff",
+]
+
+[tool.uv]
+constraint-dependencies = ["httpx==0.28.1", "pydantic==2.14.4", "websockets>=15.0.1"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+pythonpath = ["."]
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-p no:respx"
+testpaths = ["tests"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["custom_components"]
