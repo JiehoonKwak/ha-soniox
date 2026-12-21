@@ -3,6 +3,7 @@
 The plugin imports two removed symbols for unrelated logger and Bluetooth
 fixtures. Keep these names confined to pytest until a matching release exists.
 """
+
 import habluetooth.util
 from homeassistant.components import logger
 
