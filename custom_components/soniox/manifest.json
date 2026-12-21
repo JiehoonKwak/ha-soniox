@@ -1,0 +1,13 @@
+{
+  "domain": "soniox",
+  "name": "Soniox",
+  "codeowners": ["@JiehoonKwak"],
+  "config_flow": true,
+  "documentation": "https://github.com/JiehoonKwak/ha-soniox",
+  "integration_type": "service",
+  "iot_class": "cloud_push",
+  "issue_tracker": "https://github.com/JiehoonKwak/ha-soniox/issues",
+  "requirements": ["soniox==2.13.0"],
+  "single_config_entry": true,
+  "version": "0.1.0"
+}
