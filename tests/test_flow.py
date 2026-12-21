@@ -4,12 +4,14 @@ from unittest.mock import patch
 
 import httpx
 from homeassistant.config_entries import ConfigEntryState
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.soniox.client import Client
 
 
-async def test_credentials(hass, enable_custom_integrations):
+async def test_credentials(hass, tmp_path):
+    hass.config.config_dir = str(tmp_path)
+
     def respond(request):
         if request.headers["authorization"] != "Bearer valid":
             return httpx.Response(401, json={"message": "Invalid credentials"})
