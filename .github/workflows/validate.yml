@@ -19,6 +19,8 @@ jobs:
       - uses: hacs/action@main
         with:
           category: integration
+          # Brand assets matter only for the HACS default list; this is a custom repository.
+          ignore: brands
 
   tests:
     runs-on: ubuntu-latest
