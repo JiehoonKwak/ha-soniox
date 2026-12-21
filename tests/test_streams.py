@@ -8,9 +8,10 @@ from unittest.mock import patch
 
 import pytest
 from homeassistant.components import stt, tts
+from soniox.realtime.async_stt import AsyncRealtimeSTTSession
 from websockets.asyncio.server import serve
 
-from custom_components.soniox.client import Client
+from custom_components.soniox.client import Client, ServiceError
 from custom_components.soniox.stt import SonioxSTT
 from custom_components.soniox.tts import SonioxTTS
 
@@ -74,12 +75,15 @@ async def test_transcript(hass, mode, caplog):
         if mode == "endpoint":
             tokens.append({"text": "<end>", "is_final": True})
         else:
-            assert await ws.recv() in ("", b"")
+            assert await ws.recv() == ""
         await ws.send(json.dumps({"tokens": tokens, "finished": mode == "eof"}))
         await ws.wait_closed()
 
     async def audio():
         yield b"pcm"
+        while mode == "error":
+            await asyncio.sleep(0.001)
+            yield b"pcm"
         if mode != "eof":
             await asyncio.Event().wait()
 
@@ -109,17 +113,21 @@ async def test_transcript(hass, mode, caplog):
         ]
 
 
+async def frame(ws, config, **data):
+    await ws.send(json.dumps({"stream_id": config["stream_id"], **data}))
+
+
 async def test_reply_starts_before_text_ends():
     played = asyncio.Event()
 
     async def server(ws, config):
         assert config["voice"] == "sample" and config["audio_format"] == "mp3"
         assert json.loads(await ws.recv())["text"] == "첫 문장."
-        await ws.send('{"audio":"YQ=="}')
+        await frame(ws, config, audio="YQ==")
         assert json.loads(await ws.recv())["text"] == " 끝."
         assert json.loads(await ws.recv())["text_end"]
-        await ws.send('{"audio":"Yg==","audio_end":true}')
-        await ws.send('{"terminated":true}')
+        await frame(ws, config, audio="Yg==", audio_end=True)
+        await frame(ws, config, terminated=True)
         await ws.wait_closed()
 
     async def text():
@@ -137,3 +145,94 @@ async def test_reply_starts_before_text_ends():
         assert await anext(response.data_gen) == b"a"
         played.set()
         assert [chunk async for chunk in response.data_gen] == [b"b"]
+
+
+@pytest.mark.parametrize("speech", [False, True])
+async def test_microphone_deadlines(speech, monkeypatch):
+    monkeypatch.setattr("custom_components.soniox.client.NO_SPEECH", 0.1)
+    monkeypatch.setattr("custom_components.soniox.client.MAX_COMMAND", 0.1)
+    stopped = asyncio.Event()
+    released = asyncio.Event()
+    close = AsyncRealtimeSTTSession.close
+
+    async def slow_close(session):
+        await released.wait()
+        await close(session)
+        raise OSError
+
+    monkeypatch.setattr(AsyncRealtimeSTTSession, "close", slow_close)
+
+    async def mic():
+        try:
+            yield b"pcm"
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    async def server(ws, config):
+        await ws.recv()
+        if speech:
+            await ws.send('{"tokens":[{"text":"go","is_final":false}]}')
+            assert await ws.recv() == ""
+            await ws.send('{"tokens":[{"text":"go","is_final":true}],"finished":true}')
+        await ws.wait_closed()
+
+    async with peer(server) as entry:
+        try:
+            async with asyncio.timeout(1):
+                results = [
+                    r async for r in entry.runtime_data.transcribe(mic(), "en", [])
+                ]
+            assert results[-1] == ("go" if speech else "", True)
+            assert stopped.is_set()
+        finally:
+            released.set()
+
+
+async def test_upload_failure_interrupts_receive():
+    async def server(ws, config):
+        await ws.wait_closed()
+
+    async def audio():
+        yield b"pcm"
+        await asyncio.sleep(0.02)
+        raise OSError
+
+    async with peer(server) as entry:
+        with pytest.raises(ServiceError, match="OSError"):
+            await anext(entry.runtime_data.transcribe(audio(), "en", []))
+
+
+@pytest.mark.parametrize("pause", [True, False])
+async def test_tts_sequential_streams(pause, monkeypatch):
+    monkeypatch.setattr("custom_components.soniox.client.TEXT_PAUSE", 0.05)
+    monkeypatch.setattr("custom_components.soniox.client.TEXT_BUDGET", 6)
+    resume = asyncio.Event()
+
+    async def server(ws, config):
+        first = config["stream_id"]
+        for index in range(2):
+            if index:
+                config = json.loads(await ws.recv())
+                assert config["stream_id"] != first
+            chunk = json.loads(await ws.recv())
+            assert chunk["text"].strip() == ["first", "last"][index]
+            assert json.loads(await ws.recv())["text_end"]
+            await frame(ws, config, audio="YQ==", audio_end=True)
+            await frame(ws, config, terminated=True)
+            resume.set()
+        await ws.wait_closed()
+
+    async def text():
+        yield " "
+        if pause:
+            yield "first"
+            await resume.wait()
+            yield "last"
+        else:
+            yield "first last"
+
+    async with peer(server) as entry:
+        assert [
+            c async for c in entry.runtime_data.synthesize(text(), "en", "sample")
+        ] == [b"a", b"a"]

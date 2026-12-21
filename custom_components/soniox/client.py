@@ -2,13 +2,14 @@
 
 import asyncio
 import json
-from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
+import re
+from contextlib import asynccontextmanager, contextmanager, suppress
 
 import httpx
-from websockets.exceptions import WebSocketException
+from websockets.exceptions import ConnectionClosed, WebSocketException
 
 from soniox import AsyncSonioxClient
-from soniox.errors import SonioxAPIError, SonioxError
+from soniox.errors import SonioxError
 from soniox.types import RealtimeSTTConfig, RealtimeTTSConfig
 
 from .const import STT_MODEL, TTS_MODEL
@@ -22,33 +23,56 @@ class InvalidKey(ServiceError):
     """Credentials rejected."""
 
 
+NO_SPEECH = 8
+MAX_COMMAND = 20
+TEXT_PAUSE = 2
+TEXT_BUDGET = 360
+
+
+def _failure(code, kind):
+    error = InvalidKey if code in (401, 403) else ServiceError
+    label = (
+        kind
+        if isinstance(kind, str) and re.fullmatch(r"[a-z_]{1,64}", kind)
+        else "request failed"
+    )
+    return error(f"Soniox {code}: {label}")
+
+
 @contextmanager
-def _map_errors():
+def _map_errors(connection=None):
     try:
         yield
-    except SonioxAPIError as exc:
-        if exc.status_code in (401, 403):
-            raise InvalidKey("Soniox denied access") from exc
-        raise ServiceError(f"Soniox HTTP {exc.status_code}") from exc
-    except (
-        SonioxError,
-        httpx.HTTPError,
-        WebSocketException,
-        OSError,
-        ValueError,
-    ) as exc:
-        # Validation errors may contain the original request.
-        raise ServiceError(type(exc).__name__) from exc
+    except SonioxError as exc:
+        # Multiplexed TTS records the frame but raises without structured fields.
+        event = getattr(connection, "last_message", None)
+        if getattr(event, "error_code", None):
+            raise _failure(
+                event.error_code, getattr(event, "error_type", None)
+            ) from None
+        for cause in (exc, exc.__cause__):
+            code = getattr(cause, "status_code", None) or getattr(
+                cause, "error_code", None
+            )
+            if code:
+                detail = getattr(cause, "api_error", None) or cause
+                raise _failure(code, getattr(detail, "error_type", None)) from None
+        raise ServiceError(type(exc).__name__) from None
+    except (httpx.HTTPError, WebSocketException, OSError, ValueError) as exc:
+        raise ServiceError(type(exc).__name__) from None
 
 
 class Client:
     def __init__(self, key: str, **sdk_options):
+        self._closing = set()
         self._sdk = AsyncSonioxClient(api_key=key, **sdk_options)
         self.stt_languages: list[str] = []
         self.tts_languages: list[str] = []
         self.voices: dict[str, str] = {}
 
     async def close(self):
+        if self._closing:
+            await asyncio.gather(*self._closing)
         with _map_errors():
             async with asyncio.timeout(5):
                 await self._sdk.aclose()
@@ -74,6 +98,20 @@ class Client:
             if not self.tts_languages or not self.voices:
                 raise ServiceError(f"{TTS_MODEL} unavailable")
 
+    @asynccontextmanager
+    async def _connected(self, connection):
+        # HA closes the generator before advancing the pipeline. Never put a
+        # network close handshake on that path. Join outstanding closes on unload.
+        try:
+            with _map_errors(connection):
+                async with asyncio.timeout(12):
+                    await connection.__aenter__()
+                yield
+        finally:
+            task = asyncio.create_task(_cleanup(connection.close()))
+            self._closing.add(task)
+            task.add_done_callback(self._closing.discard)
+
     async def transcribe(self, audio, language, names):
         """Yield (full transcript, final), replacing speculative tokens each time."""
         with _map_errors():
@@ -87,69 +125,167 @@ class Client:
                 context=_context(names),
             )
             session = self._sdk.realtime.stt.connect(config=config)
-        confirmed = ""
-        previous = ""
-        async with _stream(session, audio, session.send_byte_chunk, 90) as receive:
-            while True:
-                event = await receive()
-                if event.error_code is not None or event.error_message:
-                    raise ServiceError(
-                        f"STT error {event.error_code}: {event.error_type or 'request failed'}"
-                    )
-                tentative = ""
-                endpoint = False
-                for token in event.tokens:
-                    if token.text == "<end>":
-                        endpoint = True
-                        break
-                    if token.text == "<fin>":
-                        continue
-                    if token.is_final:
-                        confirmed += token.text
-                    else:
-                        tentative += token.text
-                if endpoint or event.finished:
-                    break
-                current = confirmed + tentative
-                if event.tokens and current != previous:
-                    yield current, False
-                    previous = current
-        yield confirmed.strip(), True
+        loop = asyncio.get_running_loop()
+        first_audio = asyncio.Event()
+        recording = None
+
+        async def send_audio():
+            nonlocal recording
+            limit = asyncio.timeout(None)
+            try:
+                async with limit, _source(audio) as source:
+                    recording = limit
+                    async for chunk in source:
+                        if chunk:
+                            first_audio.set()
+                            async with asyncio.timeout(5):
+                                await session.send_byte_chunk(chunk)
+            except TimeoutError:
+                if not limit.expired():
+                    raise
+            finally:
+                recording = None
+                first_audio.set()
+            async with asyncio.timeout(5):
+                await session.finish()
+
+        async with self._connected(session):
+            started = False
+            confirmed = previous = ""
+            async with _exchange(session, send_audio()) as receive:
+                async with asyncio.timeout(15):
+                    await first_audio.wait()
+                deadline = loop.time() + NO_SPEECH
+                while True:
+                    event = await receive(deadline)
+                    if event is None:
+                        if started:
+                            raise ServiceError("Soniox finalization timed out")
+                        yield "", True
+                        return
+                    if event.error_code is not None or event.error_message:
+                        raise _failure(event.error_code, event.error_type)
+                    tentative = ""
+                    for token in event.tokens:
+                        if token.text == "<end>":
+                            yield confirmed.strip(), True
+                            return
+                        if token.text == "<fin>":
+                            continue
+                        if not started and token.text.strip():
+                            started = True
+                            stop = loop.time() + MAX_COMMAND
+                            if recording is not None:
+                                recording.reschedule(stop)
+                            deadline = stop + 5
+                        if token.is_final:
+                            confirmed += token.text
+                        else:
+                            tentative += token.text
+                    if event.finished:
+                        yield confirmed.strip(), True
+                        return
+                    current = confirmed + tentative
+                    if event.tokens and current != previous:
+                        yield current, False
+                        previous = current
 
     async def synthesize(self, text, language, voice):
+        """Drain sequential streams over one socket, including across tool calls."""
         with _map_errors():
-            config = RealtimeTTSConfig(
-                stream_id="speech",
-                model=TTS_MODEL,
-                language=language,
-                voice=voice,
-                audio_format="mp3",
-            )
-            session = self._sdk.realtime.tts.connect(config=config)
-            # An open stream times out within seconds without text. Wait for
-            # the LLM before starting the Soniox stream.
-            chunks = (chunk async for chunk in text if chunk)
-            async with asyncio.timeout(30):
-                first = await anext(chunks, None)
-            if first is None:
-                return
+            connection = self._sdk.realtime.tts.connect_multi_stream()
+        async with _source(text) as source, self._connected(connection):
+            chunks = _Text(source, connection)
+            try:
+                number = 0
+                while await chunks.ready():
+                    number += 1
+                    config = RealtimeTTSConfig(
+                        stream_id=str(number),
+                        model=TTS_MODEL,
+                        language=language,
+                        voice=voice,
+                        audio_format="mp3",
+                    )
+                    async with asyncio.timeout(10):
+                        stream = await connection.open_stream(config=config)
+                    played = False
+                    deadline = asyncio.get_running_loop().time() + 150
+                    async with _exchange(stream, chunks.send(stream)) as receive:
+                        while True:
+                            event = await receive(deadline)
+                            if event is None:
+                                raise ServiceError("Soniox synthesis timed out")
+                            if data := event.audio_bytes():
+                                played = True
+                                yield data
+                            if event.terminated:
+                                break
+                    if not played:
+                        raise ServiceError("Soniox returned no audio")
+                if not number:
+                    raise ServiceError("No speakable text")
+            finally:
+                if chunks.pending:
+                    await _cancel(chunks.pending)
 
-        async def messages():
-            yield first
-            async for chunk in chunks:
-                yield chunk
 
-        async def send(chunk):
-            for offset in range(0, len(chunk), 5000):
-                await session.send_text_chunk(chunk[offset : offset + 5000])
+class _Text:
+    """Keep a single upstream read alive across stream boundaries."""
 
-        async with _stream(session, messages(), send, 300) as receive:
-            while True:
-                event = await receive()
-                if chunk := event.audio_bytes():
-                    yield chunk
-                if event.terminated:
-                    return
+    def __init__(self, source, connection):
+        self.source = source
+        self.connection = connection
+        self.pending = None
+        self.buffer = ""
+        self.ended = False
+
+    async def _next(self):
+        space = ""
+        async for chunk in self.source:
+            if chunk.strip():
+                return space + chunk
+            if chunk:
+                space = " "
+        return None
+
+    async def _read(self, timeout):
+        if self.pending is None:
+            self.pending = asyncio.create_task(self._next())
+        done, _ = await asyncio.wait([self.pending], timeout=timeout)
+        if not done:
+            return
+        chunk = self.pending.result()
+        self.pending = None
+        self.ended = chunk is None
+        self.buffer = chunk or ""
+
+    async def ready(self):
+        async with asyncio.timeout(120):
+            while not self.ended and not self.buffer.strip():
+                await self._read(20)
+                if self.pending:
+                    await self.connection.keep_alive()
+        return not self.ended
+
+    async def send(self, stream):
+        remaining = TEXT_BUDGET
+        while remaining and self.buffer.strip():
+            size = min(remaining, len(self.buffer))
+            if len(self.buffer) > remaining:
+                # Prefer a word boundary, but split unbroken text as well.
+                boundary = self.buffer.rfind(" ", 0, remaining)
+                if boundary > 0 and self.buffer[:boundary].strip():
+                    size = boundary
+            async with asyncio.timeout(5):
+                await stream.send_text_chunk(self.buffer[:size])
+            self.buffer = self.buffer[size:]
+            remaining -= size
+            if self.buffer or not remaining:
+                break
+            await self._read(TEXT_PAUSE)
+        async with asyncio.timeout(5):
+            await stream.finish()
 
 
 def _context(names):
@@ -168,41 +304,59 @@ def _context(names):
     return {"terms": list(terms)} if terms else None
 
 
+async def _cleanup(operation):
+    with suppress(OSError, WebSocketException, SonioxError, RuntimeError):
+        async with asyncio.timeout(5):
+            await operation
+
+
 @asynccontextmanager
-async def _stream(session, source, send, lifetime):
-    """Run uploads independently so an endpoint can stop a blocked microphone."""
+async def _source(iterable):
+    iterator = aiter(iterable)
+    try:
+        yield iterator
+    finally:
+        if close := getattr(iterator, "aclose", None):
+            await _cleanup(close())
 
-    async def upload():
-        async for chunk in source:
-            if chunk:
-                async with asyncio.timeout(10):
-                    await send(chunk)
-        async with asyncio.timeout(10):
-            await session.finish()
 
-    with _map_errors():
-        stack = AsyncExitStack()
-        async with asyncio.timeout(12):
-            await stack.enter_async_context(session)
-        deadline = asyncio.get_running_loop().time() + lifetime
-        sender = asyncio.create_task(upload())
+async def _cancel(task):
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
 
-        async def receive():
-            async with asyncio.timeout_at(deadline), asyncio.timeout(15):
-                if sender.done():
-                    sender.result()
-                event = await session.receive_event()
+
+@asynccontextmanager
+async def _exchange(session, upload):
+    """Monitor both directions. A close can race buffered terminal frames."""
+    sender = asyncio.create_task(upload)
+
+    async def receive(deadline):
+        reader = asyncio.create_task(session.receive_event())
+        try:
+            async with asyncio.timeout_at(deadline) as turn, asyncio.timeout(15):
+                done, _ = await asyncio.wait(
+                    (reader, sender), return_when=asyncio.FIRST_COMPLETED
+                )
+                if reader not in done and (failure := sender.exception()):
+                    if not isinstance(failure.__cause__ or failure, ConnectionClosed):
+                        if isinstance(failure, SonioxError):
+                            raise failure
+                        raise ServiceError(
+                            f"Upload failed: {type(failure).__name__}"
+                        ) from None
+                event = await reader
                 if event is None:
                     raise ServiceError("Socket closed before completion")
                 return event
-
-        try:
-            yield receive
+        except TimeoutError:
+            if turn.expired():
+                return None
+            raise
         finally:
-            sender.cancel()
-            try:
-                async with asyncio.timeout(3):
-                    await asyncio.gather(sender, return_exceptions=True)
-            finally:
-                async with asyncio.timeout(5):
-                    await stack.aclose()
+            if not reader.done():
+                await _cancel(reader)
+
+    try:
+        yield receive
+    finally:
+        await _cancel(sender)
