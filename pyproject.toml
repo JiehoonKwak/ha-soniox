@@ -1,0 +1,22 @@
+[project]
+name = "ha-soniox"
+version = "0.1.0"
+requires-python = ">=3.14.2,<3.15"
+dependencies = ["homeassistant==2026.12.2", "soniox==2.13.0"]
+
+[dependency-groups]
+dev = ["pytest-homeassistant-custom-component==0.13.375", "ruff"]
+
+[tool.uv]
+override-dependencies = ["sqlalchemy==2.1.9", "homeassistant==2026.12.2"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+pythonpath = ["."]
+addopts = "-p tests.compat"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["custom_components"]

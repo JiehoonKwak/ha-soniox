@@ -1,0 +1,37 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "data": {
+          "api_key": "API key"
+        }
+      },
+      "reauth_confirm": {
+        "description": "Enter a new Soniox API key.",
+        "data": {
+          "api_key": "API key"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "Invalid API key or insufficient permissions.",
+      "cannot_connect": "Could not connect to Soniox."
+    },
+    "abort": {
+      "already_configured": "Soniox is already configured.",
+      "reauth_successful": "API key updated."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "data": {
+          "voice": "Default voice"
+        }
+      }
+    },
+    "abort": {
+      "not_loaded": "Load the integration before choosing a voice."
+    }
+  }
+}
