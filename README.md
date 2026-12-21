@@ -11,7 +11,7 @@ Use Soniox for real-time speech recognition and speech synthesis in Home Assista
 
 Requires Home Assistant 2026.11.0 or later.
 
-- **HACS** — Open **Custom repositories**, add `https://github.com/JiehoonKwak/ha-soniox` as an **Integration**, then download Soniox.
+- **HACS** (**Settings → Marketplace** on 2026.11+) — open **Custom repositories**, add `https://github.com/JiehoonKwak/ha-soniox` as an **Integration**, then download Soniox.
 - **Manual** — Copy `custom_components/soniox` into your Home Assistant configuration directory under `custom_components/`.
 
 Restart Home Assistant.
