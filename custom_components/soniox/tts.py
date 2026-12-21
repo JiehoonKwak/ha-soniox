@@ -8,7 +8,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util.language import matches
 
 from . import SonioxEntry
-from .client import ServiceError
+from .client import InvalidKey, ServiceError
 from .const import VOICE
 
 
@@ -22,6 +22,7 @@ class SonioxTTS(tts.TextToSpeechEntity):
 
     def __init__(self, entry: SonioxEntry, language, country=None):
         self._attr_unique_id = entry.entry_id
+        self._entry = entry
         self._client = entry.runtime_data
         self._attr_supported_languages = languages = self._client.tts_languages
         self._attr_default_language = (
@@ -55,6 +56,8 @@ class SonioxTTS(tts.TextToSpeechEntity):
                     async for chunk in chunks:
                         yield chunk
             except ServiceError as exc:
+                if isinstance(exc, InvalidKey):
+                    self._entry.async_start_reauth(self.hass)
                 raise HomeAssistantError(f"Soniox synthesis failed: {exc}") from exc
 
         return tts.TTSAudioResponse(extension="mp3", data_gen=audio())

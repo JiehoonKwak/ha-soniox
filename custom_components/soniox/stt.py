@@ -8,7 +8,7 @@ from homeassistant.components.homeassistant.exposed_entities import async_should
 from homeassistant.helpers import area_registry, entity_registry, floor_registry
 
 from . import SonioxEntry
-from .client import ServiceError
+from .client import InvalidKey, ServiceError
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -47,6 +47,7 @@ class SonioxSTT(stt.SpeechToTextEntity):
 
     def __init__(self, entry: SonioxEntry):
         self._attr_unique_id = entry.entry_id
+        self._entry = entry
         self._client = entry.runtime_data
 
     @property
@@ -64,5 +65,7 @@ class SonioxSTT(stt.SpeechToTextEntity):
                     else:
                         yield stt.PartialSpeechResult(text)
         except ServiceError as exc:
+            if isinstance(exc, InvalidKey):
+                self._entry.async_start_reauth(self.hass)
             _LOGGER.error("Soniox transcription failed: %s", exc)
             yield stt.SpeechResult(None, stt.SpeechResultState.ERROR)
