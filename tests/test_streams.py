@@ -4,10 +4,11 @@ import asyncio
 import json
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 from homeassistant.components import stt, tts
+from homeassistant.exceptions import HomeAssistantError
 from soniox.realtime.async_stt import AsyncRealtimeSTTSession
 from websockets.asyncio.server import serve
 
@@ -189,6 +190,39 @@ async def test_microphone_deadlines(speech, monkeypatch):
             released.set()
 
 
+async def test_buffered_auth_failure_after_sender_stops(hass):
+    failed = asyncio.Event()
+
+    async def server(ws, config):
+        await ws.recv()
+        await ws.send('{"tokens":[{"text":"go"}]}')
+        await ws.send('{"error_code":401,"error_type":"unauthenticated"}')
+        await ws.close()
+
+    async def audio():
+        try:
+            while True:
+                yield b"pcm"
+                await asyncio.sleep(0.01)
+        finally:
+            failed.set()
+
+    async with peer(server) as entry:
+        entry.async_start_reauth = Mock()
+        entity = SonioxSTT(entry)
+        entity.hass = hass
+        with patch("custom_components.soniox.stt._names", return_value=[]):
+            results = entity.async_process_audio_stream_with_progress(
+                SimpleNamespace(language="en"), audio()
+            )
+            assert await anext(results) == stt.PartialSpeechResult("go")
+            await failed.wait()
+            assert [r async for r in results] == [
+                stt.SpeechResult(None, stt.SpeechResultState.ERROR)
+            ]
+        entry.async_start_reauth.assert_called_once_with(hass)
+
+
 async def test_upload_failure_interrupts_receive():
     async def server(ws, config):
         await ws.wait_closed()
@@ -201,6 +235,32 @@ async def test_upload_failure_interrupts_receive():
     async with peer(server) as entry:
         with pytest.raises(ServiceError, match="OSError"):
             await anext(entry.runtime_data.transcribe(audio(), "en", []))
+
+
+async def test_tts_permission_denied(hass):
+    async def server(ws, config):
+        assert config["language"] == "ko" and config["voice"] == "sample"
+        await ws.recv()
+        await frame(
+            ws,
+            config,
+            error_code=403,
+            error_type="permission_denied",
+            error_message="private",
+        )
+
+    async with peer(server) as entry:
+        entry.async_start_reauth = Mock()
+        entry.runtime_data.tts_languages = ["af", "en", "ko"]
+        entry.runtime_data.voices = {"sample": "Sample"}
+        entity = SonioxTTS(entry, "ko-KR")
+        entity.hass = hass
+        with pytest.raises(HomeAssistantError, match="403: permission_denied") as error:
+            await entity.async_get_tts_audio(
+                "test", entity.default_language, {"voice": None}
+            )
+        assert "private" not in str(error.value)
+        entry.async_start_reauth.assert_called_once_with(hass)
 
 
 @pytest.mark.parametrize("pause", [True, False])
