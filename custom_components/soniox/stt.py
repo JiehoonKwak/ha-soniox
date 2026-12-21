@@ -20,8 +20,10 @@ async def async_setup_entry(hass, entry: SonioxEntry, async_add_entities):
 def _names(hass):
     for area in area_registry.async_get(hass).async_list_areas():
         yield area.name
+        yield from area.aliases
     for floor in floor_registry.async_get(hass).async_list_floors():
         yield floor.name
+        yield from floor.aliases
     registry = entity_registry.async_get(hass)
     for state in hass.states.async_all():
         if async_should_expose(hass, "conversation", state.entity_id):
@@ -39,8 +41,8 @@ class SonioxSTT(stt.SpeechToTextEntity):
     supported_channels = [stt.AudioChannels.CHANNEL_MONO]
     audio_processing = stt.SpeechAudioProcessing(
         requires_external_vad=False,
-        prefers_auto_gain_enabled=True,
-        prefers_noise_reduction_enabled=True,
+        prefers_auto_gain_enabled=False,
+        prefers_noise_reduction_enabled=False,
     )
 
     def __init__(self, entry: SonioxEntry):

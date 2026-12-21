@@ -3,7 +3,9 @@
 from contextlib import aclosing
 
 from homeassistant.components import tts
+from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.util.language import matches
 
 from . import SonioxEntry
 from .client import ServiceError
@@ -11,20 +13,21 @@ from .const import VOICE
 
 
 async def async_setup_entry(hass, entry: SonioxEntry, async_add_entities):
-    async_add_entities([SonioxTTS(entry, hass.config.language)])
+    async_add_entities([SonioxTTS(entry, hass.config.language, hass.config.country)])
 
 
 class SonioxTTS(tts.TextToSpeechEntity):
     _attr_name = "Soniox"
     _attr_supported_options = [VOICE]
 
-    def __init__(self, entry: SonioxEntry, language):
+    def __init__(self, entry: SonioxEntry, language, country=None):
         self._attr_unique_id = entry.entry_id
         self._client = entry.runtime_data
         self._attr_supported_languages = languages = self._client.tts_languages
         self._attr_default_language = (
-            language if language in languages else languages[0]
-        )
+            matches(language, languages, country=country)
+            or (["en"] if "en" in languages else languages)
+        )[0]
         voice = entry.options.get(VOICE)
         self._attr_default_options = {
             VOICE: voice
@@ -32,6 +35,7 @@ class SonioxTTS(tts.TextToSpeechEntity):
             else next(iter(self._client.voices))
         }
 
+    @callback
     def async_get_supported_voices(self, language):
         return [
             tts.Voice(voice_id=key, name=name)
@@ -39,7 +43,7 @@ class SonioxTTS(tts.TextToSpeechEntity):
         ]
 
     async def async_stream_tts_audio(self, request):
-        voice = request.options.get(VOICE, self.default_options[VOICE])
+        voice = request.options.get(VOICE) or self.default_options[VOICE]
 
         async def audio():
             try:

@@ -39,7 +39,7 @@ class SonioxFlow(ConfigFlow, domain=DOMAIN):
                     raise InvalidKey
                 client = await self.hass.async_add_executor_job(Client, key)
                 try:
-                    await client.validate()
+                    await client.load_models()
                 finally:
                     await client.close()
             except InvalidKey:
