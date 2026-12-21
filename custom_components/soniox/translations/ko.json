@@ -1,0 +1,37 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "data": {
+          "api_key": "API 키"
+        }
+      },
+      "reauth_confirm": {
+        "description": "새 Soniox API 키를 입력하세요.",
+        "data": {
+          "api_key": "API 키"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "API 키가 올바르지 않거나 권한이 부족합니다.",
+      "cannot_connect": "Soniox에 연결할 수 없습니다."
+    },
+    "abort": {
+      "already_configured": "Soniox가 이미 설정되어 있습니다.",
+      "reauth_successful": "API 키를 업데이트했습니다."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "data": {
+          "voice": "기본 음성"
+        }
+      }
+    },
+    "abort": {
+      "not_loaded": "통합 구성요소를 먼저 불러온 후 음성을 선택하세요."
+    }
+  }
+}
