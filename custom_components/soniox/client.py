@@ -269,14 +269,22 @@ class _Text:
         return not self.ended
 
     async def send(self, stream):
-        remaining = TEXT_BUDGET
-        while remaining and self.buffer.strip():
-            size = min(remaining, len(self.buffer))
-            if len(self.buffer) > remaining:
-                # Prefer a word boundary, but split unbroken text as well.
-                boundary = self.buffer.rfind(" ", 0, remaining)
-                if boundary > 0 and self.buffer[:boundary].strip():
+        budget = remaining = TEXT_BUDGET
+        while self.buffer.strip():
+            if remaining == budget:
+                self.buffer = self.buffer.lstrip()
+            size = len(self.buffer)
+            if size > remaining:
+                # Cut after the last whole word that fits. A word that does not
+                # fit waits for the next stream; only an empty stream splits an
+                # unbroken word, so every stream makes progress.
+                boundary = self.buffer.rfind(" ", 0, remaining + 1)
+                if boundary > 0:
                     size = boundary
+                elif remaining < budget:
+                    break
+                else:
+                    size = remaining
             async with asyncio.timeout(5):
                 await stream.send_text_chunk(self.buffer[:size])
             self.buffer = self.buffer[size:]

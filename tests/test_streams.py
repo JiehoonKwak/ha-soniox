@@ -12,7 +12,7 @@ from homeassistant.exceptions import HomeAssistantError
 from soniox.realtime.async_stt import AsyncRealtimeSTTSession
 from websockets.asyncio.server import serve
 
-from custom_components.soniox.client import Client, ServiceError
+from custom_components.soniox.client import Client, ServiceError, _Text
 from custom_components.soniox.stt import SonioxSTT
 from custom_components.soniox.tts import SonioxTTS
 
@@ -296,3 +296,44 @@ async def test_tts_sequential_streams(pause, monkeypatch):
         assert [
             c async for c in entry.runtime_data.synthesize(text(), "en", "sample")
         ] == [b"a", b"a"]
+
+
+@pytest.mark.parametrize(
+    ("budget", "chunks", "streams"),
+    [
+        # A word that does not fit the rest of a stream moves whole to the next.
+        (8, ["first", " last"], ["first", "last"]),
+        # A word that ends exactly at the budget stays; the space is not sent.
+        (5, ["first last"], ["first", "last"]),
+        (10, ["first", " last", " more"], ["first last", "more"]),
+        # Unbroken text longer than a stream still makes progress.
+        (4, ["abcdefghij"], ["abcd", "efgh", "ij"]),
+        (4, ["ab", "cdefgh"], ["ab", "cdef", "gh"]),
+        (8, ["  first  ", "  "], ["first  "]),
+    ],
+)
+async def test_text_streams_keep_words_whole(budget, chunks, streams, monkeypatch):
+    monkeypatch.setattr("custom_components.soniox.client.TEXT_BUDGET", budget)
+    monkeypatch.setattr("custom_components.soniox.client.TEXT_PAUSE", 0.05)
+
+    async def source():
+        for chunk in chunks:
+            yield chunk
+
+    class Stream:
+        def __init__(self):
+            self.text = ""
+
+        async def send_text_chunk(self, text):
+            self.text += text
+
+        async def finish(self):
+            pass
+
+    text = _Text(source(), SimpleNamespace(keep_alive=None))
+    sent = []
+    while await text.ready():
+        stream = Stream()
+        await text.send(stream)
+        sent.append(stream.text)
+    assert sent == streams
