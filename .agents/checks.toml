@@ -1,0 +1,9 @@
+[[test]]
+paths = [".agents/checks.toml", "custom_components/**", "tests/**", "pyproject.toml", "uv.lock"]
+run = "uv run pytest -q"
+timeout = 120
+
+[[test]]
+paths = ["custom_components/**", "tests/**", "scripts/**"]
+run = "uv run ruff check"
+timeout = 60
