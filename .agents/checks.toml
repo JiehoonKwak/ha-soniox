@@ -13,6 +13,7 @@ timeout = 60
 [[test]]
 id = "public-hygiene"
 paths = ["*"]
+history = true
 runs_on = ["local"]
-run = "scripts/check-public.sh"
+run = 'CHECK_PUBLIC_BASE="${JSTACK_PUSH_BASE:-}" scripts/check-public.sh'
 timeout = 30
