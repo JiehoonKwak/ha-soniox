@@ -1,9 +1,18 @@
-[[test]]
-paths = [".agents/checks.toml", "custom_components/**", "tests/**", "pyproject.toml", "uv.lock"]
-run = "uv run pytest -q"
-timeout = 120
+# Fast local pre-push checks for ha-soniox.
+# Full pytest, hassfest, and HACS validation run once per PR head in GitHub Actions (.github/workflows/validate.yml).
+
+test_workers = 2
 
 [[test]]
-paths = ["custom_components/**", "tests/**", "scripts/**"]
+id = "ruff"
+paths = [".agents/checks.toml", "custom_components/**", "tests/**", "scripts/**", "pyproject.toml", "uv.lock"]
+runs_on = ["local"]
 run = "uv run ruff check"
 timeout = 60
+
+[[test]]
+id = "public-hygiene"
+paths = ["*"]
+runs_on = ["local"]
+run = "scripts/check-public.sh"
+timeout = 30
